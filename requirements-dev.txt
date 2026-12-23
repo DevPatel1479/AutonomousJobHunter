@@ -1,0 +1,6 @@
+-r requirements.txt
+
+# Testing & linting (development only)
+pytest>=8.0.0,<9.0.0
+httpx2>=2.0.0,<3.0.0
+ruff>=0.4.0

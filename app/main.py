@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router, root_router
 from app.core.config import get_settings
+from app.core.exceptions import register_exception_handlers
 from app.db.session import dispose_engine
 
 
@@ -27,10 +28,13 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    register_exception_handlers(application)
+
+    allow_wildcard_origin = "*" in settings.cors_origins
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,
+        allow_credentials=not allow_wildcard_origin,
         allow_methods=["*"],
         allow_headers=["*"],
     )
