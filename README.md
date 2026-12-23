@@ -26,10 +26,10 @@ AutonomousJobHunter/
 │   │   ├── router.py        # Root & versioned API routers
 │   │   └── routes/health.py # `/` and `/health` endpoints
 │   ├── schemas/health.py    # Response schemas
-│   ├── models/              # ORM models (upcoming)
+│   ├── models/              # SQLAlchemy 2 ORM models
 │   └── services/            # Business logic services (upcoming)
 ├── alembic/                 # Database migrations wired to app settings & Base
-├── tests/test_health.py     # Unit tests
+├── tests/                   # Unit tests (health, config, models)
 ├── alembic.ini
 ├── requirements.txt
 ├── .env.example
@@ -62,6 +62,33 @@ uvicorn app.main:app --reload
 - Root metadata: `http://127.0.0.1:8000/`
 - Health check: `http://127.0.0.1:8000/health`
 - Swagger UI: `http://127.0.0.1:8000/docs`
+
+## Database Migrations (Safe Alembic Workflow)
+
+Alembic reads `DATABASE_URL` dynamically from application settings (`.env`) and restricts autogenerate via `include_object` in `alembic/env.py` to tables defined in `Base.metadata` so unrelated tables in shared PostgreSQL databases are never proposed for removal.
+
+> Never use `Base.metadata.create_all()` in place of Alembic migrations, and never apply a migration without reviewing the generated file first.
+
+1. **Check current migration state:**
+   ```powershell
+   alembic current
+   alembic heads
+   ```
+2. **Generate a new migration after changing models:**
+   ```powershell
+   alembic revision --autogenerate -m "describe your change"
+   ```
+3. **Review the generated script** under `alembic/versions/`:
+   - Confirm no unintended `drop_table`, `drop_column`, or destructive `alter_column` operations exist.
+   - Verify `upgrade()`, `downgrade()`, constraints, indexes, and enum values match expectations.
+4. **Apply migrations:**
+   ```powershell
+   alembic upgrade head
+   ```
+5. **Verify schema alignment (zero drift):**
+   ```powershell
+   alembic check
+   ```
 
 ## Running Tests
 
