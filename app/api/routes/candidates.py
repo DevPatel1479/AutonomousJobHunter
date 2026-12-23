@@ -10,6 +10,7 @@ from app.api.dependencies import (
     require_owned_memory,
 )
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import resume_processing_rate_limit
 from app.db.session import get_db
 from app.models import Candidate, ResumeVersion, User
 from app.schemas.answer import ApplicationAnswerResponse
@@ -37,6 +38,7 @@ from app.services.candidate_memory import (
     approve_memory,
     reject_memory,
 )
+from app.services.malware_scan import MalwareScanError
 from app.services.resume_extraction import ResumeExtractionError
 from app.services.resume_upload import ResumeUploadError
 
@@ -216,6 +218,7 @@ def get_candidate_profile(
     response_model=ResumePipelineResultResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload, extract text, extract profile, and propose pending memories",
+    dependencies=[Depends(resume_processing_rate_limit)],
 )
 async def process_candidate_resume(
     candidate_id: uuid.UUID,
@@ -233,7 +236,7 @@ async def process_candidate_resume(
             candidate_id=candidate_id,
             upload=file,
         )
-    except (ResumeUploadError, ResumeExtractionError) as exc:
+    except (ResumeUploadError, ResumeExtractionError, MalwareScanError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     return ResumePipelineResultResponse(

@@ -9,6 +9,7 @@ from app.api.dependencies import (
     require_owned_memory,
     require_owned_resume_version,
 )
+from app.core.rate_limit import resume_processing_rate_limit
 from app.db.session import get_db
 from app.models import User
 from app.models.enums import ApprovalStatus
@@ -45,6 +46,7 @@ def _serialize_conflict(group: MemoryConflictGroup) -> MemoryConflictGroupRespon
     response_model=MemoryProposalResponse,
     status_code=status.HTTP_200_OK,
     summary="Generate pending candidate memory proposals from a resume version",
+    dependencies=[Depends(resume_processing_rate_limit)],
 )
 def propose_memories(
     resume_version_id: uuid.UUID,
@@ -83,10 +85,12 @@ def get_candidate_memories(
     category: str | None = Query(default=None),
     approval_status: ApprovalStatus | None = Query(default=None),
     resume_version_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[CandidateMemoryResponse]:
-    """Return memories for an owned candidate with optional filters."""
+    """Return memories for an owned candidate with optional filters and pagination."""
     require_owned_candidate(db, candidate_id, current_user)
     try:
         memories = list_candidate_memories(
@@ -95,6 +99,8 @@ def get_candidate_memories(
             category=category,
             approval_status=approval_status,
             resume_version_id=resume_version_id,
+            limit=limit,
+            offset=offset,
         )
     except CandidateMemoryError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

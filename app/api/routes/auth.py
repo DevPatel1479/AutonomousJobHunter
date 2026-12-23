@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import login_rate_limit, register_rate_limit
 from app.core.security import SecurityConfigurationError, create_access_token
 from app.db.session import get_db
 from app.models import Candidate, User
@@ -18,6 +19,7 @@ router = APIRouter(tags=["Authentication"])
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new user account",
+    dependencies=[Depends(register_rate_limit)],
 )
 def register(
     payload: RegisterRequest,
@@ -43,6 +45,7 @@ def register(
     response_model=TokenResponse,
     status_code=status.HTTP_200_OK,
     summary="Authenticate and issue a signed JWT access token",
+    dependencies=[Depends(login_rate_limit)],
 )
 def login(
     payload: LoginRequest,

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 _CHUNK_SIZE = 64 * 1024  # 64 KiB
 _MAX_ZIP_EXPANSION_RATIO = 10
+_MAX_ZIP_ENTRIES = 1000
 _ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 _REQUIRED_DOCX_MEMBERS = frozenset({"[Content_Types].xml", "word/document.xml"})
 
@@ -165,6 +166,10 @@ def _validate_docx_content(content: bytes, max_size_bytes: int) -> None:
     try:
         with zipfile.ZipFile(io.BytesIO(content), "r") as archive:
             infos = archive.infolist()
+            if len(infos) > _MAX_ZIP_ENTRIES:
+                raise InvalidResumeFileError(
+                    "DOCX archive contains too many entries."
+                )
             member_names: set[str] = set()
             total_uncompressed = 0
 
@@ -268,6 +273,11 @@ async def save_resume_upload(
 
     # 4. Validate actual file content structure.
     validate_file_content(content, extension, settings.max_upload_size_bytes)
+
+    # 4b. Optional ClamAV malware scan (no-op returning "not_scanned" if disabled).
+    from app.services.malware_scan import scan_bytes_for_malware
+
+    scan_bytes_for_malware(content, settings)
 
     # 5. Compute SHA-256 hash and reject duplicate uploads for the same candidate.
     file_hash = hashlib.sha256(content).hexdigest()

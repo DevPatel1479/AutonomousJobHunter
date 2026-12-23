@@ -93,10 +93,12 @@ def get_candidate_answers(
     approval_status: ApprovalStatus | None = Query(default=None),
     include_job_specific: bool = Query(default=True),
     job_context: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ApplicationAnswerResponse]:
-    """List answers for an owned candidate with optional category, status, and scope filters."""
+    """List answers for an owned candidate with optional filters and pagination."""
     require_owned_candidate(db, candidate_id, current_user)
     try:
         views = list_candidate_answers(
@@ -106,6 +108,8 @@ def get_candidate_answers(
             approval_status=approval_status,
             include_job_specific=include_job_specific,
             job_context=job_context,
+            limit=limit,
+            offset=offset,
         )
     except ApplicationAnswerError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

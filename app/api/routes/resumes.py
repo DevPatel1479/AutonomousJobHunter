@@ -18,6 +18,7 @@ from app.api.dependencies import (
     require_owned_resume_version,
 )
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import resume_processing_rate_limit
 from app.db.session import get_db
 from app.models import User
 from app.schemas.profile import ResumeProfileExtractionResponse
@@ -26,6 +27,7 @@ from app.schemas.resume import (
     ResumeExtractionResponse,
     ResumeUploadResponse,
 )
+from app.services.malware_scan import MalwareScanError
 from app.services.resume_extraction import ResumeExtractionError
 from app.services.resume_processing import (
     compare_resume_versions,
@@ -42,6 +44,7 @@ router = APIRouter(tags=["Resumes"])
     response_model=ResumeUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload a candidate resume (PDF or DOCX)",
+    dependencies=[Depends(resume_processing_rate_limit)],
 )
 async def upload_resume(
     candidate_id: uuid.UUID = Form(...),
@@ -59,7 +62,7 @@ async def upload_resume(
             candidate_id=candidate_id,
             upload=file,
         )
-    except ResumeUploadError as exc:
+    except (ResumeUploadError, MalwareScanError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     return ResumeUploadResponse.model_validate(resume_version)
@@ -114,6 +117,7 @@ def compare_resumes(
     response_model=ResumeExtractionResponse,
     status_code=status.HTTP_200_OK,
     summary="Extract text from a stored resume version",
+    dependencies=[Depends(resume_processing_rate_limit)],
 )
 def extract_resume_text(
     resume_version_id: uuid.UUID,
@@ -151,6 +155,7 @@ def extract_resume_text(
     response_model=ResumeProfileExtractionResponse,
     status_code=status.HTTP_200_OK,
     summary="Extract structured candidate profile from a resume version",
+    dependencies=[Depends(resume_processing_rate_limit)],
 )
 def extract_resume_profile(
     resume_version_id: uuid.UUID,

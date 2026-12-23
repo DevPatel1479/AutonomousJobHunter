@@ -480,8 +480,10 @@ def list_candidate_memories(
     category: str | None = None,
     approval_status: ApprovalStatus | None = None,
     resume_version_id: uuid.UUID | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[CandidateMemory]:
-    """List memories for an existing candidate with optional filters."""
+    """List memories for an existing candidate with optional filters and pagination."""
     if db.get(Candidate, candidate_id) is None:
         raise CandidateNotFoundError("Candidate not found.")
 
@@ -493,10 +495,15 @@ def list_candidate_memories(
     if resume_version_id is not None:
         stmt = stmt.where(CandidateMemory.resume_version_id == resume_version_id)
 
-    stmt = stmt.order_by(
-        CandidateMemory.category.asc(),
-        CandidateMemory.memory_key.asc(),
-        CandidateMemory.created_at.desc(),
+    stmt = (
+        stmt.order_by(
+            CandidateMemory.category.asc(),
+            CandidateMemory.memory_key.asc(),
+            CandidateMemory.created_at.desc(),
+            CandidateMemory.id.asc(),
+        )
+        .limit(limit)
+        .offset(offset)
     )
     return list(db.scalars(stmt).all())
 

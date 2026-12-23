@@ -343,8 +343,10 @@ def list_candidate_answers(
     approval_status: ApprovalStatus | None = None,
     include_job_specific: bool = True,
     job_context: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[AnswerView]:
-    """List answers for an existing candidate with optional scope/status filters."""
+    """List answers for an existing candidate with optional filters and pagination."""
     if db.get(Candidate, candidate_id) is None:
         raise AnswerCandidateNotFoundError("Candidate not found.")
 
@@ -353,7 +355,11 @@ def list_candidate_answers(
     stmt = (
         select(ApplicationAnswer)
         .where(ApplicationAnswer.candidate_id == candidate_id)
-        .order_by(ApplicationAnswer.updated_at.desc(), ApplicationAnswer.created_at.desc())
+        .order_by(
+            ApplicationAnswer.updated_at.desc(),
+            ApplicationAnswer.created_at.desc(),
+            ApplicationAnswer.id.asc(),
+        )
     )
     if approval_status is not None:
         stmt = stmt.where(ApplicationAnswer.approval_status == approval_status)
@@ -371,7 +377,7 @@ def list_candidate_answers(
             continue
         filtered.append(view)
 
-    return filtered
+    return filtered[offset : offset + limit]
 
 
 def _tokenize_question(text: str) -> set[str]:

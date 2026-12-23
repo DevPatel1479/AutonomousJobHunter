@@ -250,6 +250,10 @@ async def process_candidate_resume_pipeline(
     content = await read_bounded_upload(upload, settings.max_upload_size_bytes)
     validate_file_content(content, extension, settings.max_upload_size_bytes)
 
+    from app.services.malware_scan import scan_bytes_for_malware
+
+    scan_bytes_for_malware(content, settings)
+
     # 3. Byte-level deduplication check (scoped per candidate).
     file_hash = hashlib.sha256(content).hexdigest()
     duplicate_exists = db.scalar(

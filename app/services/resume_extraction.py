@@ -35,6 +35,7 @@ _HORIZONTAL_SPACE_PATTERN = re.compile(r"[ \t\f\v]+")
 _EXCESS_NEWLINES_PATTERN = re.compile(r"\n{3,}")
 _REQUIRED_DOCX_MEMBERS = frozenset({"[Content_Types].xml", "word/document.xml"})
 _MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MiB safety ceiling
+_MAX_ZIP_ENTRIES = 1000
 
 PDF_MIME = "application/pdf"
 DOCX_MIME = (
@@ -198,9 +199,14 @@ def _validate_docx_archive(data: bytes) -> None:
 
     try:
         with zipfile.ZipFile(io.BytesIO(data), "r") as archive:
+            infos = archive.infolist()
+            if len(infos) > _MAX_ZIP_ENTRIES:
+                raise DocumentCorruptedError(
+                    "Resume DOCX archive contains too many entries."
+                )
             total_uncompressed = 0
             names: set[str] = set()
-            for info in archive.infolist():
+            for info in infos:
                 entry = info.filename
                 if entry.startswith(("/", "\\")) or ".." in PurePosixPath(
                     entry.replace("\\", "/")
