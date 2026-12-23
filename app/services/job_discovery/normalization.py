@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html as html_lib
 import ipaddress
 import re
 import unicodedata
@@ -106,6 +107,18 @@ class NormalizedSalary:
     salary_min: Decimal | None
     salary_max: Decimal | None
     currency: str | None
+
+
+def normalize_description(value: str | None, *, max_length: int = 20000) -> str | None:
+    """Strip HTML tags/entities and collapse whitespace safely for untrusted text."""
+    if not value:
+        return None
+    unescaped = html_lib.unescape(value)
+    no_tags = re.sub(r"<[^>]+>", " ", unescaped)
+    cleaned = normalize_whitespace(no_tags)
+    if not cleaned:
+        return None
+    return cleaned[:max_length]
 
 
 def normalize_whitespace(value: str | None) -> str | None:

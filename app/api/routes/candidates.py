@@ -12,7 +12,7 @@ from app.api.dependencies import (
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import resume_processing_rate_limit
 from app.db.session import get_db
-from app.models import Candidate, ResumeVersion, User
+from app.models import Candidate, DiscoveryTriggerMode, ResumeVersion, User
 from app.schemas.answer import ApplicationAnswerResponse
 from app.schemas.candidate import (
     CandidateCreateRequest,
@@ -38,6 +38,7 @@ from app.services.candidate_memory import (
     approve_memory,
     reject_memory,
 )
+from app.services.job_discovery.discovery_orchestrator import enqueue_discovery_task
 from app.services.malware_scan import MalwareScanError
 from app.services.resume_extraction import ResumeExtractionError
 from app.services.resume_upload import ResumeUploadError
@@ -238,6 +239,20 @@ async def process_candidate_resume(
         )
     except (ResumeUploadError, ResumeExtractionError, MalwareScanError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    # Enqueue immediate discovery task AFTER resume transaction committed (never blocks upload).
+    if settings.discovery_immediate_enabled:
+        try:
+            enqueue_discovery_task(
+                db=db,
+                candidate_id=candidate_id,
+                trigger_mode=DiscoveryTriggerMode.IMMEDIATE,
+                resume_version_id=outcome.resume_version.id,
+                schedule_interval_hours=settings.discovery_schedule_interval_hours,
+                max_queries=settings.discovery_max_queries_per_run,
+            )
+        except Exception:
+            db.rollback()
 
     return ResumePipelineResultResponse(
         candidate_id=outcome.candidate_id,

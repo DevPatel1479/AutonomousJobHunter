@@ -355,3 +355,65 @@ async def ingest_jobs_from_adapter(
         raise
 
     return run
+
+
+def persist_verified_records(
+    db: Session,
+    records: list[NormalizedJobRecord],
+) -> tuple[int, int]:
+    """Persist verified extracted job records idempotently reusing dedup/merge helpers.
+
+    Returns `(inserted_count, updated_count)`.
+    """
+    if not records:
+        return (0, 0)
+    now = datetime.now(timezone.utc)
+    inserted = 0
+    updated = 0
+    by_source: dict[str, list[NormalizedJobRecord]] = {}
+    for rec in records:
+        by_source.setdefault(rec.source_name, []).append(rec)
+
+    for source_name, group in by_source.items():
+        jobs_by_id, fps = _preload_existing_jobs(db, source_name, group)
+        for rec in group:
+            dup = find_duplicate_job(_fingerprint_from_record(rec), fps)
+            if dup is not None and dup.existing_job_id is not None:
+                existing = jobs_by_id.get(dup.existing_job_id)
+                if existing is not None and _merge_non_destructively(existing, rec, now):
+                    updated += 1
+                continue
+            job = Job(
+                title=rec.title,
+                company_name=rec.company_name,
+                location=rec.location,
+                work_mode=rec.work_mode,
+                employment_type=rec.employment_type,
+                description=rec.description,
+                required_skills=rec.required_skills,
+                experience_min=rec.experience_min,
+                experience_max=rec.experience_max,
+                salary_min=rec.salary_min,
+                salary_max=rec.salary_max,
+                salary_currency=rec.salary_currency,
+                original_url=rec.original_url,
+                canonical_url=rec.canonical_url,
+                source_name=rec.source_name,
+                external_job_id=rec.external_job_id,
+                first_discovered_at=now,
+                last_seen_at=now,
+                published_at=rec.published_at,
+                expires_at=rec.expires_at,
+            )
+            try:
+                with db.begin_nested():
+                    db.add(job)
+                    db.flush()
+                inserted += 1
+                jobs_by_id[str(job.id)] = job
+                fps.append(_fingerprint_from_job(job))
+            except IntegrityError:
+                pass
+    if inserted > 0 or updated > 0:
+        db.commit()
+    return (inserted, updated)
