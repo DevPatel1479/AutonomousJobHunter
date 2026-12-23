@@ -67,6 +67,24 @@ class Settings(BaseSettings):
     semantic_weak_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
     semantic_hybrid_weight: float = Field(default=0.20, ge=0.0, le=0.5)
 
+    # Autonomous resume-driven discovery (Phase 2.6)
+    discovery_immediate_enabled: bool = Field(default=True)
+    discovery_scheduler_enabled: bool = Field(default=False)
+    discovery_schedule_interval_hours: int = Field(default=24, ge=1, le=168)
+    discovery_max_queries_per_run: int = Field(default=6, ge=1, le=15)
+    discovery_max_results_per_query: int = Field(default=20, ge=1, le=50)
+    discovery_max_pages_per_run: int = Field(default=15, ge=1, le=50)
+    discovery_max_concurrency: int = Field(default=3, ge=1, le=8)
+    discovery_max_scheduled_candidates: int = Field(default=10, ge=1, le=100)
+    discovery_greenhouse_boards: list[str] = Field(
+        default_factory=lambda: ["gitlab", "stripe", "figma"]
+    )
+    discovery_lever_companies: list[str] = Field(
+        default_factory=lambda: ["spotify", "palantir"]
+    )
+    discovery_searxng_base_url: str | None = Field(default=None)
+    discovery_jobicy_enabled: bool = Field(default=True)
+
     @model_validator(mode="after")
     def _enforce_safe_production_config(self) -> "Settings":
         env = self.environment.strip().lower()

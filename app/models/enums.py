@@ -65,3 +65,34 @@ class MatchCategory(str, Enum):
     MODERATE_MATCH = "moderate_match"
     LOW_MATCH = "low_match"
     INSUFFICIENT_DATA = "insufficient_data"
+
+
+class JobVerificationStatus(str, Enum):
+    """Credibility and extraction lifecycle state for a discovered job page."""
+
+    DISCOVERED = "discovered"
+    EXTRACTED = "extracted"
+    VERIFIED = "verified"
+    NEEDS_REVIEW = "needs_review"
+    EXPIRED = "expired"
+    UNAVAILABLE = "unavailable"
+    REJECTED = "rejected"
+
+
+class DiscoveryTriggerMode(str, Enum):
+    """How a candidate-scoped discovery task was initiated."""
+
+    IMMEDIATE = "immediate"
+    MANUAL = "manual"
+    SCHEDULED = "scheduled"
+
+
+class DiscoveryTaskStatus(str, Enum):
+    """Execution lifecycle state for a durable candidate discovery task."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    SKIPPED_DUPLICATE = "skipped_duplicate"

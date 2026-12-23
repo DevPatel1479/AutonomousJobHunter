@@ -57,6 +57,7 @@ def test_models_registered_on_metadata():
         "jobs",
         "discovery_runs",
         "candidate_job_matches",
+        "candidate_discovery_tasks",
     }
     assert expected_tables.issubset(Base.metadata.tables.keys())
 
