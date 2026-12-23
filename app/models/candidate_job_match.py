@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     Enum,
     ForeignKey,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -53,8 +55,20 @@ class CandidateJobMatch(TimestampMixin, Base):
             name="overall_score_range",
         ),
         CheckConstraint(
+            "deterministic_score IS NULL OR (deterministic_score >= 0.00 AND deterministic_score <= 100.00)",
+            name="deterministic_score_range",
+        ),
+        CheckConstraint(
+            "semantic_score IS NULL OR (semantic_score >= 0.00 AND semantic_score <= 100.00)",
+            name="semantic_score_range",
+        ),
+        CheckConstraint(
             "completeness_score >= 0.00 AND completeness_score <= 100.00",
             name="completeness_score_range",
+        ),
+        CheckConstraint(
+            "scoring_method IN ('deterministic', 'hybrid', 'deterministic_fallback')",
+            name="scoring_method_valid",
         ),
     )
 
@@ -112,6 +126,46 @@ class CandidateJobMatch(TimestampMixin, Base):
         String(32),
         nullable=False,
         default="deterministic_v1",
+    )
+    deterministic_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2),
+        nullable=True,
+    )
+    semantic_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2),
+        nullable=True,
+    )
+    scoring_method: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="deterministic",
+        server_default="deterministic",
+    )
+    hybrid_version: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    semantic_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
+    )
+    semantic_status: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    semantic_model_name: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+    semantic_model_version: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    semantic_fallback_reason: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
     )
 
     candidate: Mapped[Candidate] = relationship()
