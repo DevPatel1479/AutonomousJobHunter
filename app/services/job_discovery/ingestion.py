@@ -378,8 +378,8 @@ def persist_verified_records(
         jobs_by_id, fps = _preload_existing_jobs(db, source_name, group)
         for rec in group:
             dup = find_duplicate_job(_fingerprint_from_record(rec), fps)
-            if dup is not None and dup.existing_job_id is not None:
-                existing = jobs_by_id.get(dup.existing_job_id)
+            if dup.is_duplicate and dup.matched_job_id is not None:
+                existing = jobs_by_id.get(dup.matched_job_id)
                 if existing is not None and _merge_non_destructively(existing, rec, now):
                     updated += 1
                 continue

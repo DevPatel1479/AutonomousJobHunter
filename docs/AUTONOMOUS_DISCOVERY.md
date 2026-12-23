@@ -95,4 +95,18 @@ Executed against real public endpoints (`greenhouse/gitlab`, `lever/palantir`, `
 - **Results:** `status=partial`, `fetched=240`, `verified=10`, `matched=10`, `failed=1`
 - **Greenhouse (`gitlab`):** discovered and ranked real backend roles highest (e.g., *Intermediate Backend Engineer (Python), AI Platform: Evaluations @ Gitlab*, `score=59.03`).
 - **Jobicy:** discovered real remote roles alongside Greenhouse (e.g., *Staff Software Engineer, Builder Platform @ Temporal Technologies*).
-- **Lever (`palantir`):** safely stopped by the `5 MiB` response-size guard (`SourceParseError: Source response exceeded maximum allowed size.`), confirming SSRF/memory bounds work on large full-company JSON dumps. Operators should configure smaller Lever slugs or intentionally tune `max_response_bytes`.
+- **Lever (`palantir`):** Phase 2.6 hit the `5 MiB` response-size guard on the unpaginated full dump. **Fixed in Phase 2.7:** `LeverPostingsAdapter` now uses official `limit`/`skip` pagination while keeping the `5 MiB` cap intact.
+
+## 10. Phase 2.7 Additions: Web Search, Company/ATS Discovery & Scheduler Reliability
+- **Company & Career Page Discovery (`company_discovery.py` + `DiscoveredCompany` table, migration `d9b2a69d1311`):** Classifies search hits (`ats_board`, `job_listing`, `career_page`, `search_page`, `unrelated`), extracts company identity conservatively, scans career pages for embedded ATS links, and deduplicates strictly by `(ats_platform, ats_board_id)` or exact `(normalized_name, official_website)` — never merging merely similar names.
+- **Automatic ATS Identifier Discovery (`ats_discovery.py`):** Extracts `boards.greenhouse.io/{board}`, `job-boards.greenhouse.io/{board}`, and `jobs.lever.co/{company}`, rejects reserved slugs, verifies against official public ATS endpoints, and registers verified boards in `source_registry.py` for reuse.
+- **Upgraded SearXNG Provider (`sources/searxng.py`):** Supports `pageno`, `language`, `categories`, `engine` metadata, retrieval timestamp, and `check_health()`. See [SEARXNG_SETUP.md](SEARXNG_SETUP.md). When unconfigured, `GET /api/jobs/discovery/capabilities` explicitly reports `general_web_search_configured: false`.
+- **Scheduler Hardening (`scheduler.py`):** Atomic SQL `UPDATE ... WHERE status='queued'` worker claiming, stale-task recovery (`heartbeat_at`/`started_at` timeout), bounded retries (`max_attempts=3`) with exponential backoff (`retry_after_at`), and permanent-failure termination.
+- **New Read-Only Catalog Endpoints (`discovery_catalog.py`):**
+  - `GET /api/jobs/discovery/capabilities` (`?check_provider=true` probes SearXNG)
+  - `GET /api/jobs/discovery/companies`
+  - `GET /api/jobs/discovery/ats-boards`
+- **Status Summary:**
+  - *Implemented & unit-tested:* SearXNG provider, company discovery, ATS identifier discovery/verification, Lever `limit`/`skip` pagination, scheduler claiming/retries/stale recovery, capabilities/catalog APIs.
+  - *Requires external configuration:* General web search (`DISCOVERY_SEARXNG_BASE_URL`).
+  - *Verified live:* Greenhouse (`gitlab`), Lever (paginated check), Jobicy. Live general web search is **not** claimed verified until a SearXNG instance is configured.

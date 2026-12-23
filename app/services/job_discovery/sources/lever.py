@@ -94,9 +94,16 @@ class LeverPostingsAdapter(JobSourceAdapter):
 
     async def fetch_page(self, query: DiscoveryQuery) -> DiscoveryPage:
         url = f"https://{_LEVER_API_HOST}/v0/postings/{self.company_slug}"
+        page_limit = max(1, min(query.page_size, 50))
+        skip = (max(1, query.page) - 1) * page_limit
+        params: dict[str, str | int] = {
+            "mode": "json",
+            "limit": page_limit,
+            "skip": skip,
+        }
         resp = await self._http.get_json(
             url,
-            params={"mode": "json"},
+            params=params,
             timeout_seconds=min(query.timeout_seconds, self.default_timeout_seconds),
         )
         if not isinstance(resp.data, list):
@@ -127,13 +134,13 @@ class LeverPostingsAdapter(JobSourceAdapter):
                 if not any(tok in haystack for tok in kw_tokens):
                     continue
             records.append(rec)
-            if len(records) >= query.page_size:
-                break
 
+        has_more = len(resp.data) >= page_limit and query.page < 5
         return DiscoveryPage(
             source_name=self.source_name,
             records=records,
-            has_more=False,
+            next_page=(query.page + 1) if has_more else None,
+            has_more=has_more,
             raw_count=len(resp.data),
             failed_count=failed,
             errors=errors,

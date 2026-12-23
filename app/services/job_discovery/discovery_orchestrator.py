@@ -14,10 +14,17 @@ from app.core.config import Settings, get_settings
 from app.models import (
     Candidate,
     CandidateDiscoveryTask,
+    CompanyVerificationStatus,
     DiscoveryTaskStatus,
     DiscoveryTriggerMode,
 )
 from app.services.job_discovery.adapter import DiscoveryQuery, JobSourceAdapter, JobSourceError
+from app.services.job_discovery.ats_discovery import verify_ats_board
+from app.services.job_discovery.company_discovery import (
+    classify_search_result,
+    extract_ats_links_from_html,
+    upsert_discovered_company,
+)
 from app.services.job_discovery.ingestion import ingest_jobs_from_adapter, persist_verified_records
 from app.services.job_discovery.job_extractor import extract_job_from_html
 from app.services.job_discovery.job_verifier import verify_job_record
@@ -28,6 +35,8 @@ from app.services.job_discovery.source_registry import (
     build_configured_adapters,
     build_configured_search_providers,
 )
+from app.services.job_discovery.sources.greenhouse import GreenhouseBoardAdapter
+from app.services.job_discovery.sources.lever import LeverPostingsAdapter
 from app.services.job_matching.service import (
     build_candidate_match_input,
     run_matching_for_candidate,
@@ -150,22 +159,31 @@ async def execute_discovery_task(
     adapters: list[JobSourceAdapter] | None = None,
     search_providers: list[SearchProvider] | None = None,
     page_fetcher_fn=fetch_job_page,
+    ats_verifier_fn=verify_ats_board,
     use_semantic: bool | None = None,
     worker_id: str | None = None,
+    already_claimed: bool = False,
 ) -> CandidateDiscoveryTask:
-    """Execute one durable discovery task across independent sources and run matching."""
+    """Execute one durable discovery task across web search, company/ATS discovery, and matching."""
     cfg = settings or get_settings()
     task = db.get(CandidateDiscoveryTask, task_id)
     if task is None:
         raise ValueError("Discovery task not found.")
 
     now = datetime.now(timezone.utc)
-    task.status = DiscoveryTaskStatus.RUNNING
-    task.started_at = now
-    task.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
-    db.commit()
+    if not already_claimed:
+        task.status = DiscoveryTaskStatus.RUNNING
+        task.started_at = now
+        task.heartbeat_at = now
+        task.attempt_count = (task.attempt_count or 0) + 1
+        task.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+        db.commit()
 
-    active_adapters = adapters if adapters is not None else build_configured_adapters(cfg)
+    active_adapters = (
+        list(adapters)
+        if adapters is not None
+        else build_configured_adapters(cfg, db=db)
+    )
     active_providers = (
         search_providers if search_providers is not None else build_configured_search_providers(cfg)
     )
@@ -217,9 +235,11 @@ async def execute_discovery_task(
                 if len(errors) < 8:
                     errors.append(err[:180])
 
-    # 2. Optional internet search providers (e.g. self-hosted SearXNG) + safe HTML/JSON-LD extraction
+    # 2. Optional internet search providers (e.g. self-hosted SearXNG) ->
+    #    Company discovery -> Career page -> ATS board discovery & verification -> Job extraction
     pages_fetched = 0
     seen_page_urls: set[str] = set()
+    discovered_adapter_keys: set[tuple[str, str]] = set()
     for provider in active_providers:
         sources_used.add(provider.provider_name)
         for q in queries[:2]:
@@ -243,9 +263,90 @@ async def execute_discovery_task(
                     continue
                 seen_page_urls.add(hit.url)
                 discovered_urls += 1
+                cls = classify_search_result(hit)
+                if cls.kind in {"search_page", "unrelated"}:
+                    continue
+
+                if cls.ats_board is not None:
+                    b_key = (cls.ats_board.platform, cls.ats_board.board_id)
+                    if b_key not in discovered_adapter_keys:
+                        discovered_adapter_keys.add(b_key)
+                        ver_ats = await ats_verifier_fn(cls.ats_board)
+                        c_status = (
+                            CompanyVerificationStatus.VERIFIED
+                            if ver_ats.verified
+                            else (
+                                CompanyVerificationStatus.PARTIAL
+                                if ver_ats.partial
+                                else CompanyVerificationStatus.UNAVAILABLE
+                            )
+                        )
+                        upsert_discovered_company(
+                            db,
+                            name=cls.company_name or cls.ats_board.board_id.title(),
+                            career_page_url=cls.career_page_url,
+                            ats_platform=cls.ats_board.platform,
+                            ats_board_id=cls.ats_board.board_id,
+                            discovery_source_url=hit.url,
+                            evidence=cls.evidence,
+                            status=c_status,
+                            last_error=ver_ats.error,
+                        )
+                        if ver_ats.verified and adapters is None:
+                            new_adapter = (
+                                GreenhouseBoardAdapter(cls.ats_board.board_id)
+                                if cls.ats_board.platform == "greenhouse"
+                                else LeverPostingsAdapter(cls.ats_board.board_id)
+                            )
+                            kw = str(q.get("keywords") or "").strip() or "engineer"
+                            _, fetched, ok_jobs, err = await _run_adapter(new_adapter, kw, q.get("location"))
+                            sources_used.add(new_adapter.source_name)
+                            discovered_urls += fetched
+                            verified_jobs += ok_jobs
+                            if err:
+                                failed_count += 1
+                    continue
+
+                # Fetch career page or job listing page safely
                 pages_fetched += 1
                 try:
                     page = await page_fetcher_fn(hit.url, source_name=provider.provider_name)
+                    if cls.company_name:
+                        # Scan career pages for embedded Greenhouse/Lever board links
+                        found_boards = extract_ats_links_from_html(page.html, page.final_url)
+                        first_board = found_boards[0] if found_boards else None
+                        upsert_discovered_company(
+                            db,
+                            name=cls.company_name,
+                            official_website=cls.official_website,
+                            career_page_url=cls.career_page_url,
+                            ats_platform=first_board.platform if first_board else None,
+                            ats_board_id=first_board.board_id if first_board else None,
+                            discovery_source_url=hit.url,
+                            evidence=cls.evidence,
+                            status=CompanyVerificationStatus.DISCOVERED,
+                        )
+                        for b in found_boards[:2]:
+                            b_key = (b.platform, b.board_id)
+                            if b_key not in discovered_adapter_keys:
+                                discovered_adapter_keys.add(b_key)
+                                ver_ats = await ats_verifier_fn(b)
+                                upsert_discovered_company(
+                                    db,
+                                    name=cls.company_name,
+                                    official_website=cls.official_website,
+                                    career_page_url=page.final_url,
+                                    ats_platform=b.platform,
+                                    ats_board_id=b.board_id,
+                                    discovery_source_url=page.final_url,
+                                    evidence=f"Found {b.platform} link on {page.final_url}",
+                                    status=(
+                                        CompanyVerificationStatus.VERIFIED
+                                        if ver_ats.verified
+                                        else CompanyVerificationStatus.NEEDS_REVIEW
+                                    ),
+                                    last_error=ver_ats.error,
+                                )
                     ext = extract_job_from_html(
                         page.html,
                         source_url=page.final_url,
