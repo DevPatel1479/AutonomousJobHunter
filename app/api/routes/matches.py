@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.dependencies import get_current_user
+from app.core.config import Settings, get_settings
 from app.core.rate_limit import resume_processing_rate_limit
 from app.db.session import get_db
 from app.models import Candidate, CandidateJobMatch, MatchCategory, User
@@ -23,6 +24,9 @@ from app.services.job_matching.service import (
     list_candidate_matches,
     run_matching_for_candidate,
 )
+from app.services.semantic_matching.model_manager import SemanticModelManager
+from app.services.semantic_matching.schemas import SemanticStatusResponse
+from app.services.semantic_matching.semantic_config import SemanticConfig
 
 router = APIRouter(tags=["Job Matching"])
 
@@ -119,6 +123,31 @@ def get_my_matches(
         offset=offset,
     )
     return [_serialize_match(m) for m in matches]
+
+
+@router.get(
+    "/matches/semantic-status",
+    response_model=SemanticStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Check local semantic embedding model status without downloading",
+)
+def get_semantic_status(
+    _current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+) -> SemanticStatusResponse:
+    """Return explicit local semantic availability without triggering network downloads."""
+    cfg = SemanticConfig.from_settings(settings)
+    manager = SemanticModelManager(config=cfg)
+    status_code, detail = manager.check_availability()
+    return SemanticStatusResponse(
+        enabled=cfg.enabled,
+        status=status_code,  # type: ignore[arg-type]
+        model_name=cfg.model_name,
+        device=cfg.device,
+        loaded=manager.is_loaded,
+        local_files_only=cfg.local_files_only,
+        detail=detail,
+    )
 
 
 @router.get(
