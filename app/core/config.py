@@ -42,13 +42,44 @@ class Settings(BaseSettings):
     jwt_algorithm: str = Field(default="HS256")
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
 
+    # Rate limiting (single-worker in-memory; enforce at reverse proxy in production)
+    rate_limit_enabled: bool = Field(default=True)
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    rate_limit_register_per_window: int = Field(default=5, ge=1)
+    rate_limit_login_per_window: int = Field(default=10, ge=1)
+    rate_limit_resume_per_window: int = Field(default=20, ge=1)
+
+    # Optional malware scanning via local ClamAV (`clamd` INSTREAM TCP)
+    clamav_enabled: bool = Field(default=False)
+    clamav_host: str = Field(default="127.0.0.1")
+    clamav_port: int = Field(default=3310, ge=1, le=65535)
+    clamav_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
+
     @model_validator(mode="after")
-    def _enforce_safe_debug_flag(self) -> "Settings":
+    def _enforce_safe_production_config(self) -> "Settings":
         env = self.environment.strip().lower()
-        if env in {"production", "prod", "staging"} and self.debug:
-            raise ValueError(
-                "DEBUG must be disabled in production and staging environments."
-            )
+        if env in {"production", "prod", "staging"}:
+            if self.debug:
+                raise ValueError(
+                    "DEBUG must be disabled in production and staging environments."
+                )
+            secret = (self.jwt_secret_key or "").strip()
+            if len(secret) < 32 or secret.startswith("REPLACE_WITH_"):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be set to a strong non-placeholder secret "
+                    "(>= 32 chars) in production and staging environments."
+                )
+            if not self.cors_origins or any(
+                o.strip() == "*" for o in self.cors_origins
+            ):
+                raise ValueError(
+                    "CORS_ORIGINS must list explicit trusted origins (no wildcard '*') "
+                    "in production and staging environments."
+                )
+            if not (self.database_url and self.database_url.strip()):
+                raise ValueError(
+                    "DATABASE_URL must be configured in production and staging environments."
+                )
         return self
 
     @property

@@ -4,11 +4,17 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.core.logging import request_id_var
+
 logger = logging.getLogger(__name__)
 
 
 def _error_payload(detail: object, error_code: str) -> dict[str, object]:
-    return {"detail": detail, "error_code": error_code}
+    return {
+        "detail": detail,
+        "error_code": error_code,
+        "request_id": request_id_var.get("-"),
+    }
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -28,6 +34,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             if exc.status_code == status.HTTP_404_NOT_FOUND
             else "conflict"
             if exc.status_code == status.HTTP_409_CONFLICT
+            else "rate_limited"
+            if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
             else "http_error"
         )
         return JSONResponse(
