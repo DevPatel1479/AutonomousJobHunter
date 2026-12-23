@@ -1,0 +1,175 @@
+import uuid
+from decimal import Decimal
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.api.dependencies import get_current_user
+from app.core.rate_limit import resume_processing_rate_limit
+from app.db.session import get_db
+from app.models import Candidate, CandidateJobMatch, MatchCategory, User
+from app.schemas.match import (
+    CandidateJobMatchResponse,
+    DimensionEvaluation,
+    JobSummary,
+    MatchExplanation,
+    MatchRunRequest,
+    MatchRunSummaryResponse,
+)
+from app.services.job_matching.service import (
+    get_or_compute_job_match,
+    list_candidate_matches,
+    run_matching_for_candidate,
+)
+
+router = APIRouter(tags=["Job Matching"])
+
+
+def _get_user_candidate_id(db: Session, current_user: User) -> uuid.UUID:
+    candidate_id = db.scalar(
+        select(Candidate.id).where(Candidate.user_id == current_user.id)
+    )
+    if candidate_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Candidate profile not found for this account.",
+        )
+    return candidate_id
+
+
+def _serialize_match(match: CandidateJobMatch) -> CandidateJobMatchResponse:
+    return CandidateJobMatchResponse(
+        id=match.id,
+        candidate_id=match.candidate_id,
+        job_id=match.job_id,
+        overall_score=match.overall_score,
+        match_category=match.match_category,
+        completeness_score=match.completeness_score,
+        algorithm_version=match.algorithm_version,
+        dimension_scores={
+            k: DimensionEvaluation.model_validate(v)
+            for k, v in match.dimension_scores.items()
+        },
+        explanation=MatchExplanation.model_validate(match.explanation),
+        job=JobSummary.model_validate(match.job),
+        created_at=match.created_at,
+        updated_at=match.updated_at,
+    )
+
+
+@router.post(
+    "/matches/run",
+    response_model=MatchRunSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Calculate or refresh job matches for the authenticated user's candidate",
+    dependencies=[Depends(resume_processing_rate_limit)],
+)
+def run_my_matches(
+    payload: MatchRunRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MatchRunSummaryResponse:
+    """Run bounded deterministic matching strictly for the authenticated user's candidate."""
+    candidate_id = _get_user_candidate_id(db, current_user)
+    result = run_matching_for_candidate(
+        db,
+        candidate_id,
+        max_jobs=payload.max_jobs,
+        source_name=payload.source_name,
+    )
+    return MatchRunSummaryResponse(
+        candidate_id=result.candidate_id,
+        evaluated_count=result.evaluated_count,
+        created_count=result.created_count,
+        updated_count=result.updated_count,
+        unchanged_count=result.unchanged_count,
+        failed_count=result.failed_count,
+        algorithm_version=result.algorithm_version,
+    )
+
+
+@router.get(
+    "/matches",
+    response_model=list[CandidateJobMatchResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List paginated job matches for the authenticated user's candidate",
+)
+def get_my_matches(
+    min_score: Decimal | None = Query(default=None, ge=0, le=100),
+    category: MatchCategory | None = Query(default=None),
+    sort_by: Literal["score_desc", "score_asc", "date_desc"] = Query(
+        default="score_desc"
+    ),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[CandidateJobMatchResponse]:
+    """Return filtered, sorted, paginated matches for the authenticated user."""
+    candidate_id = _get_user_candidate_id(db, current_user)
+    matches = list_candidate_matches(
+        db,
+        candidate_id,
+        min_score=min_score,
+        category=category,
+        sort_by=sort_by,
+        limit=limit,
+        offset=offset,
+    )
+    return [_serialize_match(m) for m in matches]
+
+
+@router.get(
+    "/matches/{match_id}",
+    response_model=CandidateJobMatchResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get detailed match information by ID",
+)
+def get_match_detail(
+    match_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CandidateJobMatchResponse:
+    """Return a single match record enforcing authenticated ownership."""
+    row = db.execute(
+        select(CandidateJobMatch, Candidate.user_id)
+        .join(Candidate, CandidateJobMatch.candidate_id == Candidate.id)
+        .options(joinedload(CandidateJobMatch.job))
+        .where(CandidateJobMatch.id == match_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job match not found.",
+        )
+    match, owner_user_id = row
+    if owner_user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied.",
+        )
+    return _serialize_match(match)
+
+
+@router.get(
+    "/{job_id}/match",
+    response_model=CandidateJobMatchResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get or compute the authenticated candidate's match against one job",
+)
+def get_job_match(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CandidateJobMatchResponse:
+    """Return existing match or compute and persist it for the authenticated candidate."""
+    candidate_id = _get_user_candidate_id(db, current_user)
+    match = get_or_compute_job_match(db, candidate_id, job_id)
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found.",
+        )
+    return _serialize_match(match)
