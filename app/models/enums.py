@@ -55,3 +55,13 @@ class DiscoveryRunStatus(str, Enum):
     COMPLETED = "completed"
     PARTIAL = "partial"
     FAILED = "failed"
+
+
+class MatchCategory(str, Enum):
+    """Deterministic compatibility category for a candidate-job match."""
+
+    STRONG_MATCH = "strong_match"
+    GOOD_MATCH = "good_match"
+    MODERATE_MATCH = "moderate_match"
+    LOW_MATCH = "low_match"
+    INSUFFICIENT_DATA = "insufficient_data"

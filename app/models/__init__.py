@@ -2,6 +2,7 @@
 
 from app.models.application_answer import ApplicationAnswer
 from app.models.candidate import Candidate
+from app.models.candidate_job_match import CandidateJobMatch
 from app.models.candidate_memory import CandidateMemory
 from app.models.discovery_run import DiscoveryRun
 from app.models.enums import (
@@ -9,6 +10,7 @@ from app.models.enums import (
     DiscoveryRunStatus,
     EmploymentType,
     JobStatus,
+    MatchCategory,
     MemorySource,
     WorkMode,
 )
@@ -20,12 +22,14 @@ __all__ = [
     "ApplicationAnswer",
     "ApprovalStatus",
     "Candidate",
+    "CandidateJobMatch",
     "CandidateMemory",
     "DiscoveryRun",
     "DiscoveryRunStatus",
     "EmploymentType",
     "Job",
     "JobStatus",
+    "MatchCategory",
     "MemorySource",
     "ResumeVersion",
     "User",
