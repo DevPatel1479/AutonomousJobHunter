@@ -96,3 +96,13 @@ class DiscoveryTaskStatus(str, Enum):
     PARTIAL = "partial"
     FAILED = "failed"
     SKIPPED_DUPLICATE = "skipped_duplicate"
+
+
+class CompanyVerificationStatus(str, Enum):
+    """Verification lifecycle state for an automatically discovered company/career page."""
+
+    DISCOVERED = "discovered"
+    VERIFIED = "verified"
+    NEEDS_REVIEW = "needs_review"
+    UNAVAILABLE = "unavailable"
+    PARTIAL = "partial"

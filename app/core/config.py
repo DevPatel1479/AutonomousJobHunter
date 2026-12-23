@@ -83,6 +83,11 @@ class Settings(BaseSettings):
         default_factory=lambda: ["spotify", "palantir"]
     )
     discovery_searxng_base_url: str | None = Field(default=None)
+    discovery_searxng_language: str = Field(default="en", max_length=16)
+    discovery_searxng_categories: str = Field(default="general", max_length=64)
+    discovery_searxng_timeout_seconds: float = Field(default=12.0, gt=0.0, le=60.0)
+    discovery_task_stale_minutes: int = Field(default=15, ge=1, le=240)
+    discovery_task_max_attempts: int = Field(default=3, ge=1, le=10)
     discovery_jobicy_enabled: bool = Field(default=True)
 
     @model_validator(mode="after")
