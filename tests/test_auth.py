@@ -442,10 +442,10 @@ def test_production_debug_guard_and_global_exception_handler():
             resp = client.get("/_boom")
 
         assert resp.status_code == 500
-        assert resp.json() == {
-            "detail": "An internal server error occurred.",
-            "error_code": "internal_error",
-        }
+        body = resp.json()
+        assert body["detail"] == "An internal server error occurred."
+        assert body["error_code"] == "internal_error"
+        assert "request_id" in body
         assert "sensitive internal stack secret" not in resp.text
 
 
