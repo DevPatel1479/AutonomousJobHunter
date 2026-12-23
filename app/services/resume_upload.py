@@ -143,11 +143,14 @@ def _validate_pdf_content(content: bytes) -> None:
         raise InvalidResumeFileError("File content is not a valid PDF document.")
 
     try:
-        with pymupdf.open(stream=content, filetype="pdf") as doc:
-            if not doc.is_pdf or doc.is_encrypted or doc.page_count < 1:
-                raise InvalidResumeFileError(
-                    "Uploaded PDF must be an unencrypted document with at least one page."
-                )
+        from app.services.resume_extraction import PDF_PARSE_LOCK
+
+        with PDF_PARSE_LOCK:
+            with pymupdf.open(stream=content, filetype="pdf") as doc:
+                if not doc.is_pdf or doc.is_encrypted or doc.page_count < 1:
+                    raise InvalidResumeFileError(
+                        "Uploaded PDF must be an unencrypted document with at least one page."
+                    )
     except InvalidResumeFileError:
         raise
     except Exception as exc:

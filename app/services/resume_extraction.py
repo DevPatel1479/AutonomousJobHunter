@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import threading
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -13,6 +14,9 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 
 logger = logging.getLogger(__name__)
+
+# MuPDF C internals are not guaranteed thread-safe across concurrent document parses.
+PDF_PARSE_LOCK = threading.Lock()
 
 _BULLET_GLYPHS = (
     "\u2022",  # •
@@ -159,23 +163,24 @@ def _extract_pdf_bytes(data: bytes) -> str:
         raise DocumentCorruptedError("Resume file is not a valid PDF document.")
 
     try:
-        with pymupdf.open(stream=data, filetype="pdf") as doc:
-            if not doc.is_pdf:
-                raise DocumentCorruptedError(
-                    "Resume file is not a valid PDF document."
-                )
-            if doc.is_encrypted:
-                raise DocumentCorruptedError(
-                    "Encrypted PDF resumes cannot be extracted."
-                )
-            if doc.page_count < 1:
-                raise DocumentEmptyError("Resume PDF contains no pages.")
+        with PDF_PARSE_LOCK:
+            with pymupdf.open(stream=data, filetype="pdf") as doc:
+                if not doc.is_pdf:
+                    raise DocumentCorruptedError(
+                        "Resume file is not a valid PDF document."
+                    )
+                if doc.is_encrypted:
+                    raise DocumentCorruptedError(
+                        "Encrypted PDF resumes cannot be extracted."
+                    )
+                if doc.page_count < 1:
+                    raise DocumentEmptyError("Resume PDF contains no pages.")
 
-            pages: list[str] = []
-            for page in doc:
-                page_text = page.get_text("text")
-                if page_text and page_text.strip():
-                    pages.append(page_text)
+                pages: list[str] = []
+                for page in doc:
+                    page_text = page.get_text("text")
+                    if page_text and page_text.strip():
+                        pages.append(page_text)
     except ResumeExtractionError:
         raise
     except Exception as exc:
