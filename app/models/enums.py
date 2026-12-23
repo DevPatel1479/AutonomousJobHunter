@@ -16,3 +16,42 @@ class MemorySource(str, Enum):
     USER_INPUT = "user_input"
     APPLICATION = "application"
     INFERRED = "inferred"
+
+
+class WorkMode(str, Enum):
+    """Work arrangement classification for a job opportunity."""
+
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+    ONSITE = "onsite"
+    UNKNOWN = "unknown"
+
+
+class EmploymentType(str, Enum):
+    """Normalized employment contract type for a job opportunity."""
+
+    FULL_TIME = "full_time"
+    PART_TIME = "part_time"
+    CONTRACT = "contract"
+    INTERNSHIP = "internship"
+    FREELANCE = "freelance"
+    TEMPORARY = "temporary"
+    UNKNOWN = "unknown"
+
+
+class JobStatus(str, Enum):
+    """Lifecycle status of a discovered job opportunity."""
+
+    ACTIVE = "active"
+    EXPIRED = "expired"
+    CLOSED = "closed"
+    ARCHIVED = "archived"
+
+
+class DiscoveryRunStatus(str, Enum):
+    """Execution status of a job discovery run."""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    PARTIAL = "partial"
+    FAILED = "failed"

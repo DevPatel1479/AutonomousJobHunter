@@ -1,9 +1,18 @@
-"""SQLAlchemy ORM models for the Candidate Intelligence Engine."""
+"""SQLAlchemy ORM models for Autonomous Job Hunter."""
 
 from app.models.application_answer import ApplicationAnswer
 from app.models.candidate import Candidate
 from app.models.candidate_memory import CandidateMemory
-from app.models.enums import ApprovalStatus, MemorySource
+from app.models.discovery_run import DiscoveryRun
+from app.models.enums import (
+    ApprovalStatus,
+    DiscoveryRunStatus,
+    EmploymentType,
+    JobStatus,
+    MemorySource,
+    WorkMode,
+)
+from app.models.job import Job
 from app.models.resume_version import ResumeVersion
 from app.models.user import User
 
@@ -12,7 +21,13 @@ __all__ = [
     "ApprovalStatus",
     "Candidate",
     "CandidateMemory",
+    "DiscoveryRun",
+    "DiscoveryRunStatus",
+    "EmploymentType",
+    "Job",
+    "JobStatus",
     "MemorySource",
     "ResumeVersion",
     "User",
+    "WorkMode",
 ]
