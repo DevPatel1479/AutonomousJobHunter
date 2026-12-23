@@ -110,3 +110,16 @@ Executed against real public endpoints (`greenhouse/gitlab`, `lever/palantir`, `
   - *Implemented & unit-tested:* SearXNG provider, company discovery, ATS identifier discovery/verification, Lever `limit`/`skip` pagination, scheduler claiming/retries/stale recovery, capabilities/catalog APIs.
   - *Requires external configuration:* General web search (`DISCOVERY_SEARXNG_BASE_URL`).
   - *Verified live:* Greenhouse (`gitlab`), Lever (paginated check), Jobicy. Live general web search is **not** claimed verified until a SearXNG instance is configured.
+
+## 11. Phase 2.8 Operational Validation Results
+Executed on `Intel Core i5-8350U`, `7.62 GB` RAM (`0.69 GB` free), `Docker`: **not installed**, `DISCOVERY_SEARXNG_BASE_URL`: **not configured**.
+- **Full live ATS/API pipeline** (real PDF resume → extraction → search planning → `greenhouse/gitlab`, paginated `lever/palantir`, `jobicy` → deterministic + offline `BAAI/bge-small-en-v1.5` hybrid matching → `/api/jobs/recommended`):
+  - `POST /api/candidates/{id}/resumes/process`: `201`, `486.6 ms`, `15` pending memories proposed, immediate discovery task queued after commit.
+  - `GET /api/jobs/discovery/queries`: `200`, `154.1 ms`, `6` explainable queries generated.
+  - Live multi-source discovery: **`status=completed`, `36,131.4 ms`, `sources=['greenhouse', 'jobicy', 'lever']`, `raw_fetched=492`, `verified_persisted=15`, `matched=15`, `failed=0`**.
+  - Hybrid matching (`use_semantic=true`, offline `.model_cache`): `semantic_status="available"`, `semantic_used_count=5` (10 hard-constraint mismatches blocked from semantic override!).
+  - **Ranking improvement observed:** *Intermediate Backend Engineer (Python), AI Platform: Evaluations @ Gitlab* rose from **#3 deterministic (`71.59`)** to **#1 hybrid (`71.87`, `sem=73.01`, `raw_cos=0.7420`, `align=supports`)**.
+  - Cold model load: `89,805 ms`; 15-job batch inference + persist: `~12,942 ms`; recommended feed read: `56.8 ms`; Python `tracemalloc` peak: `362.1 MB` (excludes native PyTorch/C++ RSS).
+- **Config note:** Set `SEMANTIC_MODEL_CACHE_DIR=.model_cache` in `.env` when enabling semantic matching so the downloaded cache is reused offline without hitting the default `~/.cache/huggingface` path.
+- **Not verified live:** General web search & unknown-company discovery via SearXNG (requires deploying SearXNG on a separate host or machine with more free RAM and setting `DISCOVERY_SEARXNG_BASE_URL`).
+- **Residual SSRF risk:** `httpx` performs its own TCP DNS resolution after `resolve_and_validate_host()`, leaving a theoretical DNS-rebinding TOCTOU window; full immunity requires a custom pinned-IP `httpcore` socket backend or egress-filtering proxy in production.
