@@ -97,10 +97,13 @@ All endpoints require Bearer JWT authentication and enforce candidate ownership:
 
 | Method & Path | Purpose |
 | --- | --- |
-| `POST /api/jobs/matches/run` | Evaluates a bounded batch (`max_jobs` 1..200, optional `source_name`) for the authenticated user's candidate. Rate-limited with `resume_processing_rate_limit`. |
-| `GET /api/jobs/matches` | Paginated list (`limit` 1..100, `offset` >= 0) with `min_score`, `category`, and `sort_by` (`score_desc`, `score_asc`, `date_desc`). |
+| `POST /api/jobs/matches/run` | Evaluates a bounded batch (`max_jobs` 1..200, optional `source_name`, optional `use_semantic` override) for the authenticated user's candidate. Rate-limited with `resume_processing_rate_limit`. |
+| `GET /api/jobs/matches` | Paginated list (`limit` 1..100, `offset` >= 0) with `min_score`, `category`, and `sort_by` (`score_desc`, `score_asc`, `date_desc`), including hybrid scoring provenance fields. |
+| `GET /api/jobs/matches/semantic-status` | Authenticated diagnostic returning local embedding model readiness without triggering downloads. |
 | `GET /api/jobs/matches/{match_id}` | Single match detail; returns `403` for another user's match and `404` when missing. |
-| `GET /api/jobs/{job_id}/match` | Returns existing match or computes and persists it for the authenticated candidate; `404` when the job does not exist. |
+| `GET /api/jobs/{job_id}/match` | Returns existing match or computes/upgrades it (supports optional `?use_semantic=true|false`) for the authenticated candidate; `404` when the job does not exist. |
+
+> **Phase 2.5 update:** Additive migration `d3ba2cb9da38` added provenance columns (`deterministic_score`, `semantic_score`, `scoring_method`, `hybrid_version`, `semantic_enabled`, `semantic_status`, `semantic_model_name`, `semantic_model_version`, `semantic_fallback_reason`) to `candidate_job_matches`. See [SEMANTIC_MATCHING.md](SEMANTIC_MATCHING.md) for hybrid scoring and evaluation results.
 
 ## 6. Example Evaluation
 

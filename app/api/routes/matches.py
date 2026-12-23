@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import replace
 from decimal import Decimal
 from typing import Literal
 
@@ -24,7 +25,7 @@ from app.services.job_matching.service import (
     list_candidate_matches,
     run_matching_for_candidate,
 )
-from app.services.semantic_matching.model_manager import SemanticModelManager
+from app.services.semantic_matching.runtime import get_semantic_runtime
 from app.services.semantic_matching.schemas import SemanticStatusResponse
 from app.services.semantic_matching.semantic_config import SemanticConfig
 
@@ -43,15 +44,34 @@ def _get_user_candidate_id(db: Session, current_user: User) -> uuid.UUID:
     return candidate_id
 
 
+def _effective_semantic_config(
+    settings: Settings,
+    use_semantic: bool | None,
+) -> SemanticConfig:
+    cfg = SemanticConfig.from_settings(settings)
+    if use_semantic is None:
+        return cfg
+    return replace(cfg, enabled=use_semantic)
+
+
 def _serialize_match(match: CandidateJobMatch) -> CandidateJobMatchResponse:
     return CandidateJobMatchResponse(
         id=match.id,
         candidate_id=match.candidate_id,
         job_id=match.job_id,
         overall_score=match.overall_score,
+        deterministic_score=match.deterministic_score,
+        semantic_score=match.semantic_score,
         match_category=match.match_category,
         completeness_score=match.completeness_score,
         algorithm_version=match.algorithm_version,
+        scoring_method=match.scoring_method,  # type: ignore[arg-type]
+        hybrid_version=match.hybrid_version,
+        semantic_enabled=match.semantic_enabled,
+        semantic_status=match.semantic_status,
+        semantic_model_name=match.semantic_model_name,
+        semantic_model_version=match.semantic_model_version,
+        semantic_fallback_reason=match.semantic_fallback_reason,
         dimension_scores={
             k: DimensionEvaluation.model_validate(v)
             for k, v in match.dimension_scores.items()
@@ -73,15 +93,18 @@ def _serialize_match(match: CandidateJobMatch) -> CandidateJobMatchResponse:
 def run_my_matches(
     payload: MatchRunRequest,
     current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ) -> MatchRunSummaryResponse:
-    """Run bounded deterministic matching strictly for the authenticated user's candidate."""
+    """Run bounded deterministic or hybrid matching strictly for the authenticated user."""
     candidate_id = _get_user_candidate_id(db, current_user)
+    sem_cfg = _effective_semantic_config(settings, payload.use_semantic)
     result = run_matching_for_candidate(
         db,
         candidate_id,
         max_jobs=payload.max_jobs,
         source_name=payload.source_name,
+        semantic_config=sem_cfg,
     )
     return MatchRunSummaryResponse(
         candidate_id=result.candidate_id,
@@ -91,6 +114,10 @@ def run_my_matches(
         unchanged_count=result.unchanged_count,
         failed_count=result.failed_count,
         algorithm_version=result.algorithm_version,
+        scoring_method=result.scoring_method,  # type: ignore[arg-type]
+        semantic_status=result.semantic_status,
+        semantic_used_count=result.semantic_used_count,
+        semantic_fallback_count=result.semantic_fallback_count,
     )
 
 
@@ -137,8 +164,13 @@ def get_semantic_status(
 ) -> SemanticStatusResponse:
     """Return explicit local semantic availability without triggering network downloads."""
     cfg = SemanticConfig.from_settings(settings)
-    manager = SemanticModelManager(config=cfg)
-    status_code, detail = manager.check_availability()
+    manager, _ = get_semantic_runtime(cfg)
+    if not cfg.enabled:
+        status_code, detail = ("disabled", "Semantic matching is disabled via configuration.")
+    elif manager.is_loaded:
+        status_code, detail = ("available", f"Model '{cfg.model_name}' is loaded and ready.")
+    else:
+        status_code, detail = manager.check_availability()
     return SemanticStatusResponse(
         enabled=cfg.enabled,
         status=status_code,  # type: ignore[arg-type]
@@ -190,12 +222,20 @@ def get_match_detail(
 )
 def get_job_match(
     job_id: uuid.UUID,
+    use_semantic: bool | None = Query(default=None),
     current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ) -> CandidateJobMatchResponse:
     """Return existing match or compute and persist it for the authenticated candidate."""
     candidate_id = _get_user_candidate_id(db, current_user)
-    match = get_or_compute_job_match(db, candidate_id, job_id)
+    sem_cfg = _effective_semantic_config(settings, use_semantic)
+    match = get_or_compute_job_match(
+        db,
+        candidate_id,
+        job_id,
+        semantic_config=sem_cfg,
+    )
     if match is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

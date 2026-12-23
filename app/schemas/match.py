@@ -8,8 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import EmploymentType, JobStatus, MatchCategory, WorkMode
+from app.services.semantic_matching.schemas import SemanticMatchAssessment
 
 DimensionStatus = Literal["matched", "partial", "mismatch", "unknown"]
+ScoringMethod = Literal["deterministic", "hybrid", "deterministic_fallback"]
 
 
 class DimensionEvaluation(BaseModel):
@@ -35,6 +37,8 @@ class MatchExplanation(BaseModel):
     positive_reasons: list[str] = Field(default_factory=list)
     potential_concerns: list[str] = Field(default_factory=list)
     unknown_information: list[str] = Field(default_factory=list)
+    semantic: SemanticMatchAssessment | None = None
+    score_change_reason: str | None = None
     note: str = (
         "Deterministic compatibility score based only on available evidence. "
         "It is not a probability of getting hired."
@@ -69,9 +73,18 @@ class CandidateJobMatchResponse(BaseModel):
     candidate_id: uuid.UUID
     job_id: uuid.UUID
     overall_score: Decimal | None
+    deterministic_score: Decimal | None = None
+    semantic_score: Decimal | None = None
     match_category: MatchCategory
     completeness_score: Decimal
     algorithm_version: str
+    scoring_method: ScoringMethod = "deterministic"
+    hybrid_version: str | None = None
+    semantic_enabled: bool = False
+    semantic_status: str | None = None
+    semantic_model_name: str | None = None
+    semantic_model_version: str | None = None
+    semantic_fallback_reason: str | None = None
     dimension_scores: dict[str, DimensionEvaluation]
     explanation: MatchExplanation
     job: JobSummary
@@ -84,6 +97,10 @@ class MatchRunRequest(BaseModel):
 
     max_jobs: int = Field(default=50, ge=1, le=200)
     source_name: str | None = Field(default=None, max_length=100)
+    use_semantic: bool | None = Field(
+        default=None,
+        description="Optional override to enable/disable server-configured local semantic model.",
+    )
 
 
 class MatchRunSummaryResponse(BaseModel):
@@ -96,3 +113,7 @@ class MatchRunSummaryResponse(BaseModel):
     unchanged_count: int
     failed_count: int
     algorithm_version: str
+    scoring_method: ScoringMethod = "deterministic"
+    semantic_status: str = "disabled"
+    semantic_used_count: int = 0
+    semantic_fallback_count: int = 0

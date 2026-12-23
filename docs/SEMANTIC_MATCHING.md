@@ -145,6 +145,51 @@ Measured on `Intel Core i5-8350U`, `7.62 GB RAM`, CPU-only, `.model_cache` (`128
 - Cross-domain false positives (`EX-07`, `TI-07`) and vague-text inflation (`SK-12`) remain possible; therefore `SEMANTIC_MATCHING_ENABLED` defaults to `false` (explicit opt-in) and semantic scores cannot override hard constraints.
 - No `pgvector` index or persistent embedding storage exists yet; caching is in-process only.
 
+## 9. Phase 2.5 End-to-End Integration & Expanded 80-Pair Evaluation
+
+Phase 2.5 integrated `evaluate_hybrid_match` directly into the real matching workflow (`app/services/job_matching/service.py` + `persistence.py`) with:
+
+- **Process-wide lazy singleton** (`app/services/semantic_matching/runtime.py`) so the model is loaded at most once per process and reused across `POST /api/jobs/matches/run`, `GET /api/jobs/{job_id}/match`, and `GET /api/jobs/matches/semantic-status`.
+- **Single-pass batch pre-embedding** (`warm_batch_embeddings`) before the per-job scoring loop, eliminating redundant model invocations.
+- **Project evidence** wired from active `ResumeVersion.structured_data.projects` and **approved** `projects` memories into `CandidateMatchInput.projects` (pending/rejected memories remain excluded).
+- **Additive provenance migration** `d3ba2cb9da38` on `candidate_job_matches` storing `deterministic_score`, `semantic_score`, `scoring_method` (`deterministic` | `hybrid` | `deterministic_fallback`), `hybrid_version` (`hybrid_v1`), `semantic_enabled`, `semantic_status`, `semantic_model_name`, `semantic_model_version`, and `semantic_fallback_reason` (no raw embeddings persisted; historical rows backfilled with `deterministic_score = overall_score`).
+- **Safe opt-in API control**: `use_semantic: bool | None` on `POST /api/jobs/matches/run` and `GET /api/jobs/{job_id}/match` (never accepts model names or filesystem paths from users). Default remains `SEMANTIC_MATCHING_ENABLED=false`.
+
+### Semantic Similarity vs Skill Evidence vs Candidate Proficiency
+- **Semantic similarity** measures conceptual/topical closeness between text snippets in `BGE-small-en-v1.5` embedding space.
+- **Skill evidence** comes from structured resume extraction and approved `CandidateMemory` records.
+- **Candidate proficiency** cannot be proven by an embedding score alone; human review and hard constraints remain authoritative.
+
+### Expanded 80-Pair 3-Way Evaluation (`44 dev` + `36 unseen holdout`)
+Dataset split cleanly with zero overlap between `evaluation_dataset.py` (44 dev) and `evaluation_holdout.py` (36 holdout). Measured offline on `BAAI/bge-small-en-v1.5` (`cpu`):
+
+| Split | Metric | Keyword (`>=0.15`) | Semantic (`>=0.65`) | Hybrid (`>=20.0`) |
+| --- | --- | ---: | ---: | ---: |
+| **DEV (44 / 40 scored)** | Spearman | `0.4098` | **`0.8451`** | `0.7798` |
+| **DEV (44 / 40 scored)** | F1 (TP/FP/FN/TN) | `0.2222` (3/1/20/16) | **`0.9130`** (21/2/2/15) | `0.8980` (22/4/1/13) |
+| **HOLDOUT (36 / 32 scored)** | Spearman | `0.3025` | **`0.7489`** | `0.6304` |
+| **HOLDOUT (36 / 32 scored)** | F1 (TP/FP/FN/TN) | `0.1053` (1/3/14/14) | `0.8387` (13/3/2/14) | **`0.9091`** (15/3/0/14) |
+| **COMBINED (80 / 72 scored)** | Spearman | `0.3655` | **`0.8118`** | `0.7177` |
+| **COMBINED (80 / 72 scored)** | F1 (TP/FP/FN/TN) | `0.1739` (4/4/34/30) | `0.8831` (34/5/4/29) | **`0.9024`** (37/7/1/27) |
+
+**Combined Category F1:**
+- `skills`: keyword `0.1538` | semantic **`1.0000`** | hybrid **`1.0000`**
+- `experience`: keyword `0.0000` | semantic `0.8889` | hybrid **`0.9000`**
+- `projects`: keyword `0.0000` | semantic `0.8000` | hybrid **`0.9412`**
+- `title`: keyword `0.4000` | semantic **`0.8000`** | hybrid `0.7619`
+
+**Threshold Sensitivity (Semantic, Combined 72 scored):**
+- `0.55`: P=`0.7037`, R=`1.0000`, F1=`0.8261` (TP=38, FP=16, FN=0, TN=18)
+- `0.60`: P=`0.8605`, R=`0.9737`, F1=`0.9136` (TP=37, FP=6, FN=1, TN=28)
+- `0.65`: P=`0.8718`, R=`0.8947`, F1=`0.8831` (TP=34, FP=5, FN=4, TN=29)
+- `0.70`: P=`0.9394`, R=`0.8158`, F1=`0.8732` (TP=31, FP=2, FN=7, TN=32)
+- `0.75`: P=`0.9375`, R=`0.3947`, F1=`0.5556` (TP=15, FP=1, FN=23, TN=33)
+
+**Key Holdout Finding:** All 3 semantic false positives on holdout (`HO-TI-04`, `HO-TI-06`, `HO-TI-07`) occurred on short job titles sharing `"Engineer"` or `"SaaS"`. Notice also **80 curated synthetic text pairs are not production accuracy proof** — real-world resume/JD distributions must be evaluated further once user feedback is collected.
+
+**Phase 2.5 Timing (`Intel i5-8350U`, CPU-only):**
+- Cold load: `69,373.0 ms` | Warm pair: `461.9 ms` | 50 uncached pairs: `1,732.6 ms` (~34.7 ms/pair) | Python `tracemalloc` peak: `357.3 MB` (native PyTorch/C++ RSS is higher).
+
 ## 8. Upgrading or Replacing the Model
 
 1. Download the replacement model via `python scripts/download_semantic_model.py --model <hf-id> --cache-dir .model_cache`.

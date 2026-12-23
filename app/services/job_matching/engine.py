@@ -109,6 +109,7 @@ class CandidateMatchInput:
     summary: str | None = None
     location: str | None = None
     experience: list[CandidateExperienceInput] = field(default_factory=list)
+    projects: list[str] = field(default_factory=list)
     education_texts: list[str] = field(default_factory=list)
     desired_roles: list[str] = field(default_factory=list)
     preferred_work_modes: list[WorkMode] = field(default_factory=list)

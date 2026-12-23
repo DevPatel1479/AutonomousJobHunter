@@ -36,6 +36,7 @@ from app.services.semantic_matching.similarity import (
 
 # Hard constraint dimensions that semantic similarity MUST NEVER override.
 _HARD_CONSTRAINT_DIMS = ("location_work_mode", "employment_type", "education")
+HYBRID_VERSION = "hybrid_v1"
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ class HybridMatchResult:
     notes: list[str]
 
 
-def _build_candidate_sections(candidate: CandidateMatchInput) -> dict[str, str]:
+def build_candidate_sections(candidate: CandidateMatchInput) -> dict[str, str]:
     title_parts = [p for p in [candidate.headline, *candidate.desired_roles] if p]
     skills_text = ", ".join(s for s in candidate.skills if s.strip())
     exp_text = "; ".join(
@@ -58,21 +59,24 @@ def _build_candidate_sections(candidate: CandidateMatchInput) -> dict[str, str]:
         for e in candidate.experience
         if (e.title or "").strip()
     )
+    projects_text = "; ".join(p.strip() for p in candidate.projects if p.strip())
     overall_parts = [
         candidate.headline or "",
         candidate.summary or "",
         f"Skills: {skills_text}" if skills_text else "",
         f"Experience: {exp_text}" if exp_text else "",
+        f"Projects: {projects_text}" if projects_text else "",
     ]
     return {
         "title": " | ".join(title_parts),
         "skills": skills_text,
         "experience": exp_text or (candidate.summary or ""),
+        "projects": projects_text,
         "overall": ". ".join(p for p in overall_parts if p),
     }
 
 
-def _build_job_sections(job: JobMatchInput) -> dict[str, str]:
+def build_job_sections(job: JobMatchInput) -> dict[str, str]:
     skills_text = ", ".join(s for s in job.required_skills if s.strip())
     overall_parts = [
         job.title,
@@ -83,11 +87,12 @@ def _build_job_sections(job: JobMatchInput) -> dict[str, str]:
         "title": job.title,
         "skills": skills_text,
         "experience": job.description or "",
+        "projects": job.description or "",
         "overall": ". ".join(p for p in overall_parts if p),
     }
 
 
-def _rescale_similarity_to_100(similarity: float, config: SemanticConfig) -> float:
+def rescale_similarity_to_100(similarity: float, config: SemanticConfig) -> float:
     """Rescale anisotropic BGE cosine similarity into a calibrated [0, 100] score.
 
     On BAAI/bge-small-en-v1.5, unrelated pairs averaged ~0.47 and strong pairs
@@ -116,7 +121,7 @@ def _check_alignment(
         return "conflicts"
     if det_res.overall_score is None:
         return "neutral"
-    scaled_sim = _rescale_similarity_to_100(overall_sim, config)
+    scaled_sim = rescale_similarity_to_100(overall_sim, config)
     if overall_sim >= config.moderate_threshold and det_res.overall_score >= 60.0:
         return "supports"
     if overall_sim < config.weak_threshold and det_res.overall_score < 50.0:
@@ -149,10 +154,10 @@ def evaluate_semantic_similarity(
         )
 
     service = embedding_service or EmbeddingService(config=config)
-    cand_sections = _build_candidate_sections(candidate)
-    job_sections = _build_job_sections(job)
+    cand_sections = build_candidate_sections(candidate)
+    job_sections = build_job_sections(job)
 
-    categories = ("title", "skills", "experience", "overall")
+    categories = ("title", "skills", "experience", "projects", "overall")
     texts_to_embed: list[str] = []
     for cat in categories:
         texts_to_embed.append(prepare_text(cand_sections[cat], config.max_input_chars))
@@ -271,7 +276,7 @@ def evaluate_hybrid_match(
             notes=notes,
         )
 
-    sem_score_100 = _rescale_similarity_to_100(sem_res.overall_similarity, semantic_config)
+    sem_score_100 = rescale_similarity_to_100(sem_res.overall_similarity, semantic_config)
     weight = max(0.0, min(0.5, semantic_config.hybrid_semantic_weight))
 
     has_hard_mismatch = any(
@@ -281,12 +286,13 @@ def evaluate_hybrid_match(
     )
 
     if det_res.overall_score is None:
-        notes.append(
-            "Deterministic baseline lacks sufficient evidence; semantic score is advisory only."
-        )
+        reason = "Deterministic baseline lacks sufficient evidence; semantic score is advisory only."
+        notes.append(reason)
         return HybridMatchResult(
             deterministic_result=det_res,
-            semantic_assessment=sem_res,
+            semantic_assessment=sem_res.model_copy(
+                update={"score_delta": 0.0, "score_change_reason": reason}
+            ),
             hybrid_score=None,
             hybrid_category=MatchCategory.INSUFFICIENT_DATA,
             semantic_weight_applied=0.0,
@@ -294,12 +300,16 @@ def evaluate_hybrid_match(
         )
 
     if has_hard_mismatch:
-        notes.append(
-            "Explicit hard-constraint mismatch detected; semantic similarity was capped and cannot override deterministic constraints."
+        reason = (
+            "Explicit hard-constraint mismatch detected; semantic similarity was capped "
+            "and cannot override deterministic constraints."
         )
+        notes.append(reason)
         return HybridMatchResult(
             deterministic_result=det_res,
-            semantic_assessment=sem_res,
+            semantic_assessment=sem_res.model_copy(
+                update={"score_delta": 0.0, "score_change_reason": reason}
+            ),
             hybrid_score=det_res.overall_score,
             hybrid_category=det_res.match_category,
             semantic_weight_applied=0.0,
@@ -307,12 +317,18 @@ def evaluate_hybrid_match(
         )
 
     hybrid_score = round((1.0 - weight) * det_res.overall_score + weight * sem_score_100, 2)
-    notes.append(
-        f"Combined deterministic ({(1.0 - weight) * 100:.0f}%) and local semantic ({weight * 100:.0f}%)."
+    delta = round(hybrid_score - det_res.overall_score, 2)
+    reason = (
+        f"Blended deterministic ({det_res.overall_score:.2f} x {(1.0 - weight) * 100:.0f}%) "
+        f"and calibrated semantic ({sem_score_100:.2f} x {weight * 100:.0f}%); "
+        f"delta={delta:+.2f}."
     )
+    notes.append(reason)
     return HybridMatchResult(
         deterministic_result=det_res,
-        semantic_assessment=sem_res,
+        semantic_assessment=sem_res.model_copy(
+            update={"score_delta": delta, "score_change_reason": reason}
+        ),
         hybrid_score=hybrid_score,
         hybrid_category=_classify_score(hybrid_score, matching_config),
         semantic_weight_applied=weight,

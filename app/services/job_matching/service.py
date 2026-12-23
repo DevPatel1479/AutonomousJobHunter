@@ -30,6 +30,7 @@ from app.services.candidate_memory import (
     CATEGORY_EXPERIENCE,
     CATEGORY_LOCATION_PREFERENCES,
     CATEGORY_PROFESSIONAL_DETAILS,
+    CATEGORY_PROJECTS,
     CATEGORY_SKILLS,
 )
 from app.services.job_matching.config import DEFAULT_MATCHING_CONFIG, MatchingConfig
@@ -37,10 +38,22 @@ from app.services.job_matching.engine import (
     CandidateExperienceInput,
     CandidateMatchInput,
     JobMatchInput,
-    evaluate_candidate_job_match,
+)
+from app.services.job_matching.persistence import (
+    apply_fields_to_match,
+    build_match_fields,
+    warm_batch_embeddings,
 )
 from app.services.profile_extraction import extract_candidate_profile
 from app.services.resume_extraction import ResumeExtractionError
+from app.services.semantic_matching.embedding_service import EmbeddingService
+from app.services.semantic_matching.hybrid import evaluate_hybrid_match
+from app.services.semantic_matching.model_manager import EmbeddingBackend
+from app.services.semantic_matching.runtime import get_semantic_runtime
+from app.services.semantic_matching.semantic_config import (
+    DEFAULT_SEMANTIC_CONFIG,
+    SemanticConfig,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +77,10 @@ class MatchRunResult:
     unchanged_count: int
     failed_count: int
     algorithm_version: str
+    scoring_method: str = "deterministic"
+    semantic_status: str = "disabled"
+    semantic_used_count: int = 0
+    semantic_fallback_count: int = 0
 
 
 def _parse_work_modes(values: list[str]) -> list[WorkMode]:
@@ -152,6 +169,15 @@ def build_candidate_match_input(candidate: Candidate) -> CandidateMatchInput:
     education_texts: list[str] = (
         [e.degree or e.source_text for e in profile.education] if profile else []
     )
+    projects: list[str] = (
+        [
+            " | ".join(p for p in [proj.name, ", ".join(proj.technologies), "; ".join(proj.highlights)] if p)
+            or proj.source_text
+            for proj in profile.projects
+        ]
+        if profile
+        else []
+    )
 
     desired_roles: list[str] = []
     preferred_locations: list[str] = []
@@ -172,6 +198,8 @@ def build_candidate_match_input(candidate: Candidate) -> CandidateMatchInput:
 
         if cat == CATEGORY_SKILLS:
             skills.append(val)
+        elif cat == CATEGORY_PROJECTS:
+            projects.append(val)
         elif cat == CATEGORY_EDUCATION:
             education_texts.append(val)
         elif cat == CATEGORY_EXPERIENCE:
@@ -226,6 +254,7 @@ def build_candidate_match_input(candidate: Candidate) -> CandidateMatchInput:
         summary=summary,
         location=location,
         experience=experiences,
+        projects=projects,
         education_texts=education_texts,
         desired_roles=desired_roles,
         preferred_work_modes=_parse_work_modes(raw_work_modes),
@@ -251,40 +280,16 @@ def build_job_match_input(job: Job) -> JobMatchInput:
     )
 
 
-def _to_decimal_score(value: float | None) -> Decimal | None:
-    if value is None:
+def _resolve_semantic_service(
+    semantic_config: SemanticConfig,
+    embedding_service: EmbeddingService | None,
+) -> EmbeddingService | None:
+    if not semantic_config.enabled:
         return None
-    return Decimal(str(value)).quantize(Decimal("0.01"))
-
-
-def _apply_result_to_match(
-    match_row: CandidateJobMatch,
-    *,
-    overall_score: Decimal | None,
-    match_category: MatchCategory,
-    completeness_score: Decimal,
-    dimension_scores: dict,
-    explanation: dict,
-    algorithm_version: str,
-) -> bool:
-    """Update match row only if any computed value changed; returns True if dirty."""
-    if (
-        match_row.overall_score == overall_score
-        and match_row.match_category == match_category
-        and match_row.completeness_score == completeness_score
-        and match_row.algorithm_version == algorithm_version
-        and match_row.dimension_scores == dimension_scores
-        and match_row.explanation == explanation
-    ):
-        return False
-
-    match_row.overall_score = overall_score
-    match_row.match_category = match_category
-    match_row.completeness_score = completeness_score
-    match_row.algorithm_version = algorithm_version
-    match_row.dimension_scores = dimension_scores
-    match_row.explanation = explanation
-    return True
+    if embedding_service is not None:
+        return embedding_service
+    _, service = get_semantic_runtime(semantic_config)
+    return service
 
 
 def _load_candidate_eager(db: Session, candidate_id: uuid.UUID) -> Candidate | None:
@@ -306,10 +311,14 @@ def run_matching_for_candidate(
     max_jobs: int = 50,
     source_name: str | None = None,
     config: MatchingConfig = DEFAULT_MATCHING_CONFIG,
+    semantic_config: SemanticConfig = DEFAULT_SEMANTIC_CONFIG,
+    embedding_service: EmbeddingService | None = None,
+    semantic_backend: EmbeddingBackend | None = None,
 ) -> MatchRunResult:
-    """Calculate or refresh deterministic matches for a bounded batch of active jobs.
+    """Calculate or refresh deterministic or hybrid matches for a bounded batch of jobs.
 
-    Avoids N+1 queries and skips unnecessary DB writes when results are unchanged.
+    Avoids N+1 queries, batches semantic embeddings once per run, and skips
+    unnecessary DB writes when results and provenance are unchanged.
     """
     candidate = _load_candidate_eager(db, candidate_id)
     if candidate is None:
@@ -332,7 +341,23 @@ def run_matching_for_candidate(
             unchanged_count=0,
             failed_count=0,
             algorithm_version=config.algorithm_version,
+            scoring_method="deterministic",
+            semantic_status="disabled" if not semantic_config.enabled else "available",
         )
+
+    active_sem_service = _resolve_semantic_service(semantic_config, embedding_service)
+    if semantic_config.enabled and active_sem_service is not None:
+        ok, _err_status, _err_reason = warm_batch_embeddings(
+            cand_input,
+            jobs,
+            build_job_match_input,
+            service=active_sem_service,
+            config=semantic_config,
+            backend=semantic_backend,
+        )
+        if not ok:
+            # Let evaluate_hybrid_match record the exact explicit fallback provenance.
+            pass
 
     job_ids = [j.id for j in jobs]
     existing_by_job_id: dict[uuid.UUID, CandidateJobMatch] = {
@@ -349,30 +374,30 @@ def run_matching_for_candidate(
     updated_count = 0
     unchanged_count = 0
     failed_count = 0
+    semantic_used_count = 0
+    semantic_fallback_count = 0
+    last_semantic_status = "disabled" if not semantic_config.enabled else "available"
 
     for job in jobs:
         try:
-            eval_res = evaluate_candidate_job_match(
+            hybrid_res = evaluate_hybrid_match(
                 cand_input,
                 build_job_match_input(job),
-                config=config,
+                matching_config=config,
+                semantic_config=semantic_config,
+                embedding_service=active_sem_service,
+                backend=semantic_backend,
             )
-            overall_dec = _to_decimal_score(eval_res.overall_score)
-            completeness_dec = _to_decimal_score(eval_res.completeness_score) or Decimal("0.00")
-            dims_json = {k: v.model_dump() for k, v in eval_res.dimension_scores.items()}
-            explanation_json = eval_res.explanation.model_dump()
+            fields = build_match_fields(hybrid_res, semantic_config)
+            last_semantic_status = fields.semantic_status or last_semantic_status
+            if fields.scoring_method == "hybrid":
+                semantic_used_count += 1
+            elif fields.scoring_method == "deterministic_fallback":
+                semantic_fallback_count += 1
 
             existing = existing_by_job_id.get(job.id)
             if existing is not None:
-                if _apply_result_to_match(
-                    existing,
-                    overall_score=overall_dec,
-                    match_category=eval_res.match_category,
-                    completeness_score=completeness_dec,
-                    dimension_scores=dims_json,
-                    explanation=explanation_json,
-                    algorithm_version=eval_res.algorithm_version,
-                ):
+                if apply_fields_to_match(existing, fields):
                     updated_count += 1
                 else:
                     unchanged_count += 1
@@ -380,12 +405,21 @@ def run_matching_for_candidate(
                 new_match = CandidateJobMatch(
                     candidate_id=candidate_id,
                     job_id=job.id,
-                    overall_score=overall_dec,
-                    match_category=eval_res.match_category,
-                    completeness_score=completeness_dec,
-                    dimension_scores=dims_json,
-                    explanation=explanation_json,
-                    algorithm_version=eval_res.algorithm_version,
+                    overall_score=fields.overall_score,
+                    deterministic_score=fields.deterministic_score,
+                    semantic_score=fields.semantic_score,
+                    match_category=fields.match_category,
+                    completeness_score=fields.completeness_score,
+                    dimension_scores=fields.dimension_scores,
+                    explanation=fields.explanation,
+                    algorithm_version=fields.algorithm_version,
+                    scoring_method=fields.scoring_method,
+                    hybrid_version=fields.hybrid_version,
+                    semantic_enabled=fields.semantic_enabled,
+                    semantic_status=fields.semantic_status,
+                    semantic_model_name=fields.semantic_model_name,
+                    semantic_model_version=fields.semantic_model_version,
+                    semantic_fallback_reason=fields.semantic_fallback_reason,
                 )
                 try:
                     with db.begin_nested():
@@ -394,7 +428,6 @@ def run_matching_for_candidate(
                     created_count += 1
                     existing_by_job_id[job.id] = new_match
                 except IntegrityError:
-                    # Concurrent matching run inserted the same (candidate_id, job_id).
                     unchanged_count += 1
         except SQLAlchemyError as exc:
             failed_count += 1
@@ -408,6 +441,13 @@ def run_matching_for_candidate(
         logger.error("Match batch commit failed: %s", type(exc).__name__)
         raise
 
+    if semantic_used_count > 0:
+        run_method = "hybrid"
+    elif semantic_fallback_count > 0:
+        run_method = "deterministic_fallback"
+    else:
+        run_method = "deterministic"
+
     return MatchRunResult(
         candidate_id=candidate_id,
         evaluated_count=len(jobs),
@@ -416,6 +456,10 @@ def run_matching_for_candidate(
         unchanged_count=unchanged_count,
         failed_count=failed_count,
         algorithm_version=config.algorithm_version,
+        scoring_method=run_method,
+        semantic_status=last_semantic_status,
+        semantic_used_count=semantic_used_count,
+        semantic_fallback_count=semantic_fallback_count,
     )
 
 
@@ -425,6 +469,10 @@ def get_or_compute_job_match(
     job_id: uuid.UUID,
     *,
     config: MatchingConfig = DEFAULT_MATCHING_CONFIG,
+    semantic_config: SemanticConfig = DEFAULT_SEMANTIC_CONFIG,
+    embedding_service: EmbeddingService | None = None,
+    semantic_backend: EmbeddingBackend | None = None,
+    force_recompute: bool = False,
 ) -> CandidateJobMatch | None:
     """Return existing persisted match for (candidate_id, job_id) or compute it."""
     job = db.get(Job, job_id)
@@ -439,27 +487,49 @@ def get_or_compute_job_match(
             CandidateJobMatch.job_id == job_id,
         )
     )
-    if existing is not None:
-        return existing
+    if existing is not None and not force_recompute:
+        # Refresh existing row if caller explicitly enabled semantic matching for it.
+        if not (semantic_config.enabled and not existing.semantic_enabled):
+            return existing
 
     candidate = _load_candidate_eager(db, candidate_id)
     if candidate is None:
         return None
 
-    eval_res = evaluate_candidate_job_match(
+    active_sem_service = _resolve_semantic_service(semantic_config, embedding_service)
+    hybrid_res = evaluate_hybrid_match(
         build_candidate_match_input(candidate),
         build_job_match_input(job),
-        config=config,
+        matching_config=config,
+        semantic_config=semantic_config,
+        embedding_service=active_sem_service,
+        backend=semantic_backend,
     )
+    fields = build_match_fields(hybrid_res, semantic_config)
+
+    if existing is not None:
+        if apply_fields_to_match(existing, fields):
+            db.commit()
+        return existing
+
     new_match = CandidateJobMatch(
         candidate_id=candidate_id,
         job_id=job.id,
-        overall_score=_to_decimal_score(eval_res.overall_score),
-        match_category=eval_res.match_category,
-        completeness_score=_to_decimal_score(eval_res.completeness_score) or Decimal("0.00"),
-        dimension_scores={k: v.model_dump() for k, v in eval_res.dimension_scores.items()},
-        explanation=eval_res.explanation.model_dump(),
-        algorithm_version=eval_res.algorithm_version,
+        overall_score=fields.overall_score,
+        deterministic_score=fields.deterministic_score,
+        semantic_score=fields.semantic_score,
+        match_category=fields.match_category,
+        completeness_score=fields.completeness_score,
+        dimension_scores=fields.dimension_scores,
+        explanation=fields.explanation,
+        algorithm_version=fields.algorithm_version,
+        scoring_method=fields.scoring_method,
+        hybrid_version=fields.hybrid_version,
+        semantic_enabled=fields.semantic_enabled,
+        semantic_status=fields.semantic_status,
+        semantic_model_name=fields.semantic_model_name,
+        semantic_model_version=fields.semantic_model_version,
+        semantic_fallback_reason=fields.semantic_fallback_reason,
     )
     try:
         db.add(new_match)

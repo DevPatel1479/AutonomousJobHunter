@@ -52,6 +52,8 @@ class SemanticMatchAssessment(BaseModel):
     relationship_scores: dict[str, float | None] = Field(default_factory=dict)
     evidence: list[SemanticPairEvidence] = Field(default_factory=list)
     deterministic_alignment: DeterministicAlignment = "unavailable"
+    score_delta: float | None = None
+    score_change_reason: str | None = None
     limitations: list[str] = Field(default_factory=list)
     error_detail: str | None = None
 
