@@ -1,0 +1,7 @@
+# Optional local CPU-only semantic intelligence dependencies (Phase 2.4).
+# Install PyTorch CPU wheel separately to avoid pulling multi-GB CUDA wheels:
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch>=2.2.0
+#   pip install -r requirements-semantic.txt
+#
+# No paid APIs, OpenAI SDKs, or GPU packages are required.
+sentence-transformers>=3.0.0,<6.0.0

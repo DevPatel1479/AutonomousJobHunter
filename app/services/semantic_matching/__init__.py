@@ -1,0 +1,1 @@
+"""Optional local semantic intelligence and hybrid job matching package."""

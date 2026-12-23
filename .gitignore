@@ -27,8 +27,9 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Local databases, uploads & logs
+# Local databases, uploads, model caches & logs
 uploads/
+.model_cache/
 *.db
 *.sqlite
 *.sqlite3

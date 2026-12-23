@@ -55,6 +55,18 @@ class Settings(BaseSettings):
     clamav_port: int = Field(default=3310, ge=1, le=65535)
     clamav_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
 
+    # Optional local semantic matching (CPU-only Sentence Transformers; zero paid APIs)
+    semantic_matching_enabled: bool = Field(default=False)
+    semantic_model_name: str = Field(default="BAAI/bge-small-en-v1.5")
+    semantic_model_cache_dir: str | None = Field(default=None)
+    semantic_max_input_chars: int = Field(default=2000, ge=100, le=10000)
+    semantic_batch_size: int = Field(default=16, ge=1, le=128)
+    semantic_device: str = Field(default="cpu")
+    semantic_strong_threshold: float = Field(default=0.74, ge=0.0, le=1.0)
+    semantic_moderate_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
+    semantic_weak_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
+    semantic_hybrid_weight: float = Field(default=0.20, ge=0.0, le=0.5)
+
     @model_validator(mode="after")
     def _enforce_safe_production_config(self) -> "Settings":
         env = self.environment.strip().lower()
